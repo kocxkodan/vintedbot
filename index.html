@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Asystent ogłoszeń</title>
+<style>
+:root{color-scheme:light dark;--a:#007782}
+*{box-sizing:border-box}
+body{font:16px/1.45 system-ui,sans-serif;margin:0 auto;max-width:560px;padding:16px}
+h1{font-size:1.4rem;margin:0 0 12px}
+h2{font-size:1.1rem;margin:22px 0 4px}
+label{display:block;margin:12px 0 4px;font-weight:600}
+input,select,textarea,button{font:inherit;width:100%;padding:11px;border-radius:10px;border:1px solid #8886}
+button{margin-top:10px;background:var(--a);color:#fff;border:0;font-weight:600}
+button.s{background:transparent;color:inherit;border:1px solid #8888}
+button:disabled{opacity:.5}
+#podglad{display:flex;gap:8px;overflow-x:auto;margin-top:8px}
+#podglad figure{margin:0;flex:0 0 130px}
+#podglad img{width:130px;height:170px;object-fit:cover;border-radius:10px}
+#status{margin-top:10px;white-space:pre-line}
+details{border:1px solid #8886;border-radius:10px;padding:10px;margin-bottom:8px}
+small{opacity:.75}
+</style>
+</head>
+<body>
+<h1>Asystent ogłoszeń</h1>
+
+<details id="ust">
+<summary>Klucz API Gemini</summary>
+<input id="klucz" type="password" placeholder="Wklej swój klucz" autocomplete="off">
+<small>Zapisuje się w tej przeglądarce i jest wysyłany tylko do Google. Klucz utwórz na aistudio.google.com/apikey</small>
+<button class="s" id="usunKlucz">Usuń klucz</button>
+</details>
+
+<label for="foto">Zdjęcia (całość, metka, wady)</label>
+<input id="foto" type="file" accept="image/*" multiple>
+<div id="podglad"></div>
+<label for="jasnosc">Jasność zdjęć: <span id="jv">100</span>%</label>
+<input id="jasnosc" type="range" min="80" max="140" value="100">
+
+<label for="stan">Stan</label>
+<select id="stan">
+<option>Nowy z metką</option><option>Nowy bez metki</option><option selected>Bardzo dobry</option><option>Dobry</option><option>Zadowalający</option>
+</select>
+<label for="rzecz">Co to jest</label>
+<input id="rzecz" placeholder="np. bluza z kapturem (AI może rozpoznać)">
+<label for="marka">Marka</label>
+<input id="marka">
+<label for="rozmiar">Rozmiar</label>
+<input id="rozmiar" placeholder="np. M">
+<label for="uwagi">Wady i uwagi</label>
+<input id="uwagi" placeholder="np. mała plamka na rękawie">
+<label for="ceny">Ceny podobnych ofert (zł)</label>
+<input id="ceny" inputmode="text" placeholder="np. 35 40 50">
+
+<button id="ai">Generuj z AI</button>
+<button class="s" id="bezAi">Szablon bez AI</button>
+<div id="status" role="status"></div>
+
+<div id="wynik" hidden>
+<label for="tytul">Tytuł</label><textarea id="tytul" rows="2"></textarea>
+<button class="s" data-k="tytul">Kopiuj tytuł</button>
+<label for="opis">Opis</label><textarea id="opis" rows="8"></textarea>
+<button class="s" data-k="opis">Kopiuj opis</button>
+<label for="cena">Cena (zł)</label><input id="cena" inputmode="decimal">
+<small id="skadCena"></small>
+<button class="s" data-k="cena">Kopiuj cenę</button>
+<button id="zapisz">Zapisz na liście</button>
+<button class="s" id="nowy">Następne ubranie</button>
+</div>
+
+<h2>Lista (<span id="ile">0</span>)</h2>
+<div id="lista"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const MODELE = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+const odczyt = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const zapis = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
+const status = t => $('status').textContent = t;
+let zdjecia = [];
+
+$('klucz').value = odczyt('klucz', '');
+$('ust').open = !$('klucz').value;
+$('klucz').oninput = () => zapis('klucz', $('klucz').value.trim());
+$('usunKlucz').onclick = () => { $('klucz').value = ''; zapis('klucz', ''); };
+
+async function rysuj(plik, max, jasnosc) {
+  const bmp = await createImageBitmap(plik, { imageOrientation: 'from-image' });
+  const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * s);
+  c.height = Math.round(bmp.height * s);
+  const x = c.getContext('2d');
+  x.filter = `brightness(${jasnosc}%)`;
+  x.drawImage(bmp, 0, 0, c.width, c.height);
+  return c;
+}
+
+function podglad() {
+  $('podglad').replaceChildren(...zdjecia.map((plik, i) => {
+    const f = document.createElement('figure');
+    const img = document.createElement('img');
+    img.src = URL.createObjectURL(plik);
+    img.style.filter = `brightness(${$('jasnosc').value}%)`;
+    img.alt = 'Zdjęcie ' + (i + 1);
+    const b = document.createElement('button');
+    b.className = 's';
+    b.textContent = 'Pobierz';
+    b.onclick = async () => {
+      const c = await rysuj(plik, 2000, $('jasnosc').value);
+      const a = document.createElement('a');
+      a.href = c.toDataURL('image/jpeg', 0.92);
+      a.download = `ubranie-${Date.now()}-${i + 1}.jpg`;
+      a.click();
+    };
+    f.append(img, b);
+    return f;
+  }));
+}
+$('foto').onchange = () => { zdjecia = [...$('foto').files].slice(0, 6); podglad(); };
+$('jasnosc').oninput = () => {
+  $('jv').textContent = $('jasnosc').value;
+  document.querySelectorAll('#podglad img').forEach(i => i.style.filter = `brightness(${$('jasnosc').value}%)`);
+};
+
+function mediana() {
+  const l = ($('ceny').value.match(/\d+([.,]\d+)?/g) || []).map(n => parseFloat(n.replace(',', '.'))).sort((a, b) => a - b);
+  if (!l.length) return null;
+  const m = Math.floor(l.length / 2);
+  return Math.round(l.length % 2 ? l[m] : (l[m - 1] + l[m]) / 2);
+}
+
+function pokaz(tytul, opis, cenaAi) {
+  const med = mediana();
+  $('tytul').value = tytul;
+  $('opis').value = opis;
+  $('cena').value = med ?? cenaAi ?? '';
+  $('skadCena').textContent = med !== null ? 'Mediana z wpisanych cen.' :
+    cenaAi ? 'Tylko szacunek AI. Sprawdź podobne oferty na Vinted.' : 'Wpisz ceny podobnych ofert lub własną.';
+  $('wynik').hidden = false;
+  $('wynik').scrollIntoView({ behavior: 'smooth' });
+}
+
+$('bezAi').onclick = () => {
+  const [rzecz, marka, rozmiar, uwagi] = ['rzecz', 'marka', 'rozmiar', 'uwagi'].map(i => $(i).value.trim());
+  if (!rzecz) return status('Wpisz, co to jest.');
+  const tytul = [rzecz, marka, rozmiar && 'roz. ' + rozmiar].filter(Boolean).join(' ');
+  const opis = [`Sprzedaję: ${rzecz}.`, marka && `Marka: ${marka}`, rozmiar && `Rozmiar: ${rozmiar}`,
+    `Stan: ${$('stan').value.toLowerCase()}`, uwagi && `Uwagi: ${uwagi}`].filter(Boolean).join('\n');
+  status('');
+  pokaz(tytul, opis, null);
+};
+
+function polecenie() {
+  return `Przygotuj ogłoszenie na Vinted po polsku na podstawie zdjęć i danych.
+Dane od sprzedającego (mają pierwszeństwo przed zdjęciami):
+co to: ${$('rzecz').value || 'rozpoznaj'}
+marka: ${$('marka').value || 'tylko jeśli widać ją na zdjęciu'}
+rozmiar: ${$('rozmiar').value || 'tylko jeśli widać go na metce'}
+stan: ${$('stan').value}
+wady i uwagi: ${$('uwagi').value || 'brak informacji'}
+Zasady: nie zmyślaj marki, rozmiaru, składu ani wymiarów. Jeśli widzisz wadę na zdjęciu, opisz ją. Opis krótki, naturalny, bez przesady.
+Zwróć tylko JSON: {"tytul": "do 60 znaków", "opis": "tekst", "cena": liczba w zł za używaną rzecz}`;
+}
+
+async function zapytaj(klucz, parts) {
+  let blad;
+  for (const model of MODELE) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': klucz },
+      body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseMimeType: 'application/json' } }),
+      signal: AbortSignal.timeout(60000)
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      const t = (d.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+      return JSON.parse(t.replace(/^\s*```(json)?|```\s*$/g, ''));
+    }
+    blad = `Błąd ${r.status}: ${d.error?.message || 'brak opisu'}`;
+    if (![404, 429, 500, 503].includes(r.status)) break;
+  }
+  throw new Error(blad);
+}
+
+$('ai').onclick = async () => {
+  const klucz = $('klucz').value.trim();
+  if (!klucz) { $('ust').open = true; return status('Najpierw wklej klucz API.'); }
+  if (!zdjecia.length) return status('Dodaj przynajmniej jedno zdjęcie.');
+  $('ai').disabled = true;
+  status('Generuję...');
+  try {
+    const parts = [];
+    for (const p of zdjecia) {
+      const c = await rysuj(p, 1024, 100);
+      parts.push({ inline_data: { mime_type: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.85).split(',')[1] } });
+    }
+    parts.push({ text: polecenie() });
+    const w = await zapytaj(klucz, parts);
+    pokaz(w.tytul || '', w.opis || '', Math.round(Number(w.cena)) || null);
+    status('Gotowe. Przeczytaj i popraw przed wystawieniem.');
+  } catch (e) {
+    status(e.message + '\nMożesz użyć szablonu bez AI.');
+  } finally {
+    $('ai').disabled = false;
+  }
+};
+
+async function kopiuj(tekst, przycisk) {
+  const stary = przycisk.textContent;
+  try { await navigator.clipboard.writeText(tekst); przycisk.textContent = 'Skopiowano'; }
+  catch { przycisk.textContent = 'Zaznacz tekst i skopiuj ręcznie'; }
+  setTimeout(() => przycisk.textContent = stary, 1500);
+}
+document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => kopiuj($(b.dataset.k).value, b));
+
+const wczytaj = () => { try { return JSON.parse(odczyt('lista', '[]')); } catch { return []; } };
+function lista() {
+  const l = wczytaj();
+  $('ile').textContent = l.length;
+  $('lista').replaceChildren(...l.map((o, i) => {
+    const d = document.createElement('details');
+    const s = document.createElement('summary');
+    s.textContent = `${o.tytul} (${o.cena || '?'} zł)`;
+    const t = document.createElement('textarea');
+    t.rows = 6; t.readOnly = true; t.value = o.opis;
+    const guzik = (nazwa, akcja) => {
+      const b = document.createElement('button');
+      b.className = 's'; b.textContent = nazwa; b.onclick = () => akcja(b);
+      return b;
+    };
+    d.append(s, t,
+      guzik('Kopiuj tytuł', b => kopiuj(o.tytul, b)),
+      guzik('Kopiuj opis', b => kopiuj(o.opis, b)),
+      guzik('Usuń z listy', () => { l.splice(i, 1); zapis('lista', JSON.stringify(l)); lista(); }));
+    return d;
+  }));
+}
+$('zapisz').onclick = () => {
+  const l = wczytaj();
+  l.unshift({ tytul: $('tytul').value, opis: $('opis').value, cena: $('cena').value });
+  status(zapis('lista', JSON.stringify(l)) ? 'Zapisano na liście.' : 'Przeglądarka nie pozwala zapisać.');
+  lista();
+};
+$('nowy').onclick = () => {
+  ['foto', 'rzecz', 'marka', 'rozmiar', 'uwagi', 'ceny'].forEach(i => $(i).value = '');
+  zdjecia = []; podglad(); status(''); $('wynik').hidden = true;
+  scrollTo({ top: 0, behavior: 'smooth' });
+};
+lista();
+</script>
+</body>
+</html>
